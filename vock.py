@@ -39,7 +39,8 @@ FOLDER STRUCTURE (all created automatically)
   wav/ and textgrid/ stay top-level as rebuild metadata. Floats
   (float_filter.cfg) and per-NPC combat barks (combat_filter.cfg) are ACM-only
   and go to <mod>-floats.dat / <mod>-combat.dat; MSGs listed in [acm_only]
-  (e.g. pipboy → holodisk narration) are ACM-only too and go to <mod>-pipboy.dat.
+  (e.g. pipboy → holodisk narration) are ACM-only too and go to <mod>-pipboy.dat,
+  together with the MSG itself (its tags only point at those ACMs).
   All three overlays are excluded from the main DAT so a player can opt out.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1233,6 +1234,25 @@ def main():
                 or in_ranges(stem, float_map)
                 or in_ranges(stem, combat_map))
 
+    def _is_acm_only_msg(rel: str) -> bool:
+        """True for an ACM-only MSG file (e.g. text\\english\\game\\pipboy.msg):
+        its tags only point at the holodisk ACMs, so it ships in the pipboy
+        overlay with them and opting out restores the base game's MSG."""
+        rel = rel.lower()
+        return (rel.startswith("text\\") and rel.endswith(".msg")
+                and os.path.splitext(rel.rsplit("\\", 1)[-1])[0] in acm_only_msgs)
+
+    def _acm_only_msg_entries() -> list:
+        out = []
+        text_root = os.path.join(data_root, "text")
+        for r, _d, files in os.walk(text_root):
+            for f in sorted(files):
+                p = os.path.join(r, f)
+                rel = os.path.relpath(p, data_root).replace(os.sep, "\\")
+                if _is_acm_only_msg(rel):
+                    out.append((rel, p))
+        return out
+
     def _data_overlay_entries(stems: set[str]) -> list:
         """data layout: [(dat_path, local_path), …] for the speech files (acm +
         any lip/txt) whose stem is in *stems* — for an opt-out overlay DAT."""
@@ -1714,6 +1734,7 @@ def main():
                 data_root, exclude_stems=overlay_split,
                 exclude_dirs=("sound\\speech\\",)
                              + tuple(f"sound\\{m}\\" for m in sorted(acm_only_msgs)))
+            main_entries = [e for e in main_entries if not _is_acm_only_msg(e[0])]
         else:
             main_entries = collect_dat_entries(
                 msg_paths    = msg_paths,
@@ -1739,6 +1760,8 @@ def main():
             print_section(f"Build {os.path.basename(target)}  ({name})")
             if layout == "data":
                 entries = _data_overlay_entries(stems)
+                if stems is acm_only_stems:
+                    entries = _acm_only_msg_entries() + entries
             else:
                 entries = collect_dat_entries(
                     msg_paths     = [],
