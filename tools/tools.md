@@ -153,6 +153,32 @@ python3 tools/audio_processing_check.py --csv report.csv
 
 ---
 
+## acm_check.py
+
+Finds clicks that `snd2acm.exe` adds to an ACM. The encoder can overload on loud, tonal peaks and write short clicks of up to half of full scale. The WAV is clean, so the click is only heard in LIP Studio and in the game. Each ACM is decoded and compared with `work/wav/<stem>.wav`; small offsets and smooth level changes are ignored.
+
+By default it only reports. With `--fix` it re-encodes the lines that have clicks, dipping the level by 1.5 dB for about 0.1 s around each click and repeating until the ACM is clean. The WAV is never changed, and a line that would need a dip of more than 6 dB is left alone.
+
+**Dependencies:** `numpy`, `acmtool` (libacm); `--fix` also needs `wine` and `snd2acm.exe`
+
+**Configuration:** Read from `vock.cfg`, same as vock.py.
+
+**Known limitations:**
+- `vock.py --steps acm` encodes from the WAV again and brings the clicks back. Run `acm_check.py <npc> --fix` after it.
+- A check after `--fix` can still list 1-2% "clicks" on fixed lines. Those are the edges of the dips.
+- The encoder also garbles the first 5 ms of every file. That is only heard when the WAV has no silence at the start, and only silence in the WAV fixes it, so the first 0.03 s is ignored.
+- An ACM without a WAV cannot be checked.
+
+**Usage:**
+```
+python3 tools/acm_check.py                              # check every ACM that has a WAV
+python3 tools/acm_check.py ardin zeke12                 # check these NPCs / lines
+python3 tools/acm_check.py --csv report.csv
+python3 tools/acm_check.py ardin --fix --backup ../old_acm
+```
+
+---
+
 ## mfa_verify.py
 
 Detects and offers to fix MFA batch-alignment casualties like `arth2` -- a line whose delivery is an acoustic outlier for its NPC can get its alignment corrupted by `--single_speaker`'s pooled normalization stats even though the rest of the batch aligns fine. Two audio-only signals were tried to *predict* which lines are at risk before ever running MFA (overall speaking rate, within-file pause/segment dominance); both failed to isolate `arth2` from lines that turned out fine (one even flagged `arth21` -- a confirmed non-bug -- as the single biggest outlier in the batch). So this tool checks the *symptom* instead: it scores every existing TextGrid with the same logic as `textgrid_confidence.py`, and only recommends a fix when re-aligning a flagged file *alone* demonstrably improves its score. Nothing is written to `textgrid/` or `mfa_lock.cfg` until you pass `--apply`.
