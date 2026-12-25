@@ -10,7 +10,7 @@
 <header class="topbar">
   <div class="brand">LIP&nbsp;Studio</div>
   <div class="picker">
-    <label>Speech <select id="folderSel" title="Speech folder (data/sound/speech/&lt;folder&gt;)"></select></label>
+    <label>Speech <select id="folderSel" title="Speech folder (data/sound/speech/&lt;folder&gt;; holodisks: data/sound/pipboy, review only)"></select></label>
     <button id="prevLine" title="Previous line (PgUp)">&#9664;</button>
     <select id="stemSel" title="Line"></select>
     <button id="nextLine" title="Next line (PgDn)">&#9654;</button>
@@ -57,6 +57,8 @@
     <details open class="panel">
       <summary>Text <span class="dirty" id="txtDirty"></span></summary>
       <textarea id="txtArea" rows="5" spellcheck="true" placeholder="Reply text (the line's .txt)"></textarea>
+      <div class="note">MSG <span id="msgInfo">—</span></div>
+      <div class="msgText" id="msgText" title="The line's MSG entry: what the game shows in the reply box. Read-only here."></div>
       <div class="row"><label class="grow">Player option <input id="optionText" placeholder="(empty)"></label></div>
       <div class="row btns">
         <button id="saveTxt">Save TXT</button>
@@ -112,7 +114,7 @@
     <button id="undoBtn" title="Undo (Ctrl+Z)">Undo</button>
     <button id="redoBtn" title="Redo (Ctrl+Y)">Redo</button>
     <label class="chk" title="Snap dragged boundaries to boundaries on other rows"><input type="checkbox" id="snapChk" checked> snap</label>
-    <label class="chk" title="Dragging or nudging a boundary also moves the boundaries on the other rows that sit at the same time"><input type="checkbox" id="linkChk"> link</label>
+    <label class="chk" title="Dragging or nudging a boundary also moves the boundaries on the other rows that sit at the same time"><input type="checkbox" id="linkChk" checked> link</label>
     <span class="spacer"></span>
     <span class="hint">Drag boundaries · Shift+drag moves a word · Ctrl+click selects a run of words, Shift+drag moves them together · G inserts a pause · W inserts a word with its phones · click to seek · wheel scrolls · Ctrl+wheel zooms · Alt+←/→ nudges</span>
   </div>

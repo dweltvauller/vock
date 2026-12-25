@@ -60,6 +60,9 @@ label.chk { gap: 3px; }
 .row.btns { gap: 6px; }
 .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
 .note.warn { color: var(--amber); }
+.note .same { color: var(--muted); }
+.note .diff { color: var(--amber); }
+.msgText { white-space: pre-wrap; font-size: 12px; padding: 4px 6px; margin-top: 2px; border: 1px dashed var(--muted); border-radius: 3px; min-height: 1.4em; user-select: text; }
 textarea { width: 100%; resize: vertical; font-family: inherit; }
 .dirty { color: var(--amber); font-weight: 700; }
 table.files { width: 100%; border-collapse: collapse; }
@@ -103,3 +106,4 @@ body.dragging .dropHint { display: flex; }
 @media (max-width: 1100px) {
   .layout { grid-template-columns: 1fr; }
 }
+.msgText.holodisk { max-height: 40vh; overflow-y: auto; }

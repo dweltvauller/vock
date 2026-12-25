@@ -19,6 +19,7 @@ const S = {
   lip: null, lipLabel: "",
   tg: null, tgLabel: "",
   txt: "", txtLabel: "",
+  msg: null,            // { file, id, text, multiline } from /api/msg, or null
   dirty: { lip: false, tg: false, txt: false },
   sel: null,            // { kind: "lip", i } | { kind: "tier", t, i }
   view: { t0: 0, pps: 200 },
@@ -51,6 +52,8 @@ async function fetchBuf(url) {
   return r.arrayBuffer();
 }
 const fetchJson = async (url) => JSON.parse(new TextDecoder().decode(await fetchBuf(url)));
+// ACM-only folders ([acm_only] msgs, e.g. pipboy holodisks): review only, no LIP/TXT/MFA.
+const isAcmOnly = (folder = S.folder) => !!S.cfg?.acmOnly?.includes(folder);
 const gameFile = (path) => fetchBuf("/api/game?path=" + encodeURIComponent(path));
 const stemUrl = (kind) => `/api/stem?folder=${S.folder}&stem=${S.stem}&kind=${kind}`;
 
@@ -1072,7 +1075,7 @@ function renderDirty() {
   $("lipDirty").textContent = S.dirty.lip ? "●" : "";
   $("tgDirty").textContent = S.dirty.tg ? "●" : "";
   $("txtDirty").textContent = S.dirty.txt ? "●" : "";
-  const target = S.stem ? S.stem : null;
+  const target = S.stem && !isAcmOnly() ? S.stem : null;
   $("saveLip").disabled = !S.lip || !target;
   $("saveTg").disabled = !S.tg || !target;
   $("saveTxt").disabled = !target;
@@ -1107,11 +1110,11 @@ function renderFiles() {
   if (S.headInfo) warns.push(S.headInfo);
   $("warnings").innerHTML = warns.map((w) => `<li>${esc(w)}</li>`).join("");
   const locked = S.stem && S.locks.has(S.stem);
-  $("lockInfo").innerHTML = !S.stem ? "—" : locked
+  $("lockInfo").innerHTML = !S.stem ? "—" : isAcmOnly() ? "ACM-only holodisk · no MFA" : locked
     ? '<span class="locked">locked</span> · vock.py keeps this TextGrid'
     : "not locked · vock.py's mfa step re-aligns it";
   $("lockBtn").textContent = locked ? "Unlock" : "Lock";
-  $("lockBtn").disabled = !S.stem;
+  $("lockBtn").disabled = !S.stem || isAcmOnly();
   renderAlignCheck();
   renderDirty();
 }
@@ -1304,7 +1307,7 @@ async function loadLine(folder, stem) {
   if (anyDirty() && !confirm("Discard unsaved changes?")) { $("stemSel").value = S.stem || ""; return; }
   stop();
   S.folder = folder; S.stem = stem;
-  S.lip = null; S.tg = null; S.audio = null; S.txt = "";
+  S.lip = null; S.tg = null; S.audio = null; S.txt = ""; S.msg = null;
   S.lipLabel = S.tgLabel = "";
   S.dirty = { lip: false, tg: false, txt: false };
   S.undo = []; S.redo = []; S.sel = null; S.realigned = false;
@@ -1325,8 +1328,13 @@ async function loadLine(folder, stem) {
   if (kinds.includes("txt")) {
     tasks.push(fetchBuf(stemUrl("txt")).then((b) => { S.txt = decodeText(b, S.cfg.encoding); S.txtLabel = `${stem}.txt`; }));
   }
+  // The MSG entry is optional (a line can have no tag yet), so a 404 is not an error.
+  const msgTask = fetchJson(`/api/msg?folder=${folder}&stem=${stem}`).then((m) => { S.msg = m; }, () => { S.msg = null; });
   const res = await Promise.allSettled(tasks);
+  await msgTask;
   const errs = res.filter((r) => r.status === "rejected").map((r) => r.reason.message);
+  $("txtArea").readOnly = isAcmOnly(folder);
+  $("msgText").classList.toggle("holodisk", isAcmOnly(folder));
   setText(S.txt, false);
   // Head defaults to the speech folder: the engine finds speech under SOUND\SPEECH\<head name>\.
   await pickHeadFor(folder);
@@ -1370,7 +1378,38 @@ function setText(t, dirty = true) {
   screen.replyOffset = 0;
   if (dirty) S.dirty.txt = true;
   renderDirty();
+  renderMsg();
   screen.render();
+}
+
+// The MSG entry next to the TXT: the MSG is what the game shows, the TXT is what MFA aligns.
+function renderMsg() {
+  const info = $("msgInfo"), box = $("msgText");
+  if (!S.msg) {
+    info.textContent = S.stem ? `— no entry tagged ${S.stem}` : "—";
+    box.textContent = "";
+    return;
+  }
+  if (S.msg.holodisk) {
+    info.textContent = `{${S.msg.id}} ${S.msg.file.split("/").pop()} · holodisk: ${S.msg.title}`;
+    box.textContent = S.msg.text;
+    return;
+  }
+  const norm = (s) => s.replace(/\s+/g, " ").trim();
+  const same = norm(S.msg.text) === norm(S.txt);
+  info.innerHTML = "";
+  info.append(`{${S.msg.id}} ${S.msg.file.split("/").pop()} · `);
+  const tag = document.createElement("span");
+  tag.className = same ? "same" : "diff";
+  tag.textContent = same ? "same as TXT" : "differs from TXT";
+  info.append(tag);
+  if (S.msg.multiline) {
+    const w = document.createElement("span");
+    w.className = "diff";
+    w.textContent = " · split over lines (vock.py's msg step skips it)";
+    info.append(w);
+  }
+  box.textContent = S.msg.text;
 }
 
 async function openFiles(files) {
@@ -1456,7 +1495,7 @@ function fillSelect(sel, items, value) {
 
 function fillStems(folder, stem) {
   const stems = Object.keys(S.speech[folder] || {});
-  fillSelect($("stemSel"), stems.map((s) => [s, `${s}  ${S.speech[folder][s].includes("lip") ? "" : "(no lip)"}`]), stem ?? stems[0]);
+  fillSelect($("stemSel"), stems.map((s) => [s, `${s}  ${S.speech[folder][s].includes("lip") || isAcmOnly(folder) ? "" : "(no lip)"}`]), stem ?? stems[0]);
 }
 
 function applyScale() {
@@ -1619,7 +1658,7 @@ async function boot() {
   fillSelect($("headSel"), [["", "(none)"], ...S.heads.map((h) => [h.name, `${h.name}${h.moods.length ? "" : " (no lip-sync art)"}`])]);
   fillSelect($("bgSel"), [["", "(none)"], ...S.backgrounds.map((b) => [b, b])]);
   const folders = Object.keys(S.speech);
-  fillSelect($("folderSel"), folders.map((f) => [f, `${f} (${Object.keys(S.speech[f]).length})`]));
+  fillSelect($("folderSel"), folders.map((f) => [f, `${f}${isAcmOnly(f) ? " · holodisks" : ""} (${Object.keys(S.speech[f]).length})`]));
 
   try { const sc = localStorage.getItem("lipstudio.scale"); if (sc) $("scaleSel").value = sc; } catch { /* */ }
   applyScale();

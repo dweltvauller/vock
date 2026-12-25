@@ -192,8 +192,83 @@ class Project:
         self.encoding = LANG_ENCODING.get(lang, "cp1252")
         self.mfa_name = LANGUAGE_CONFIG.get(lang, lang)
         self.lock_file = root / paths.get("mfa_lock", "./mfa_lock.cfg")
+        self.msg_dir = root / paths.get("msg", "./msg")
+        # [acm_only] msgs (e.g. pipboy): holodisk narration, one ACM per disk in
+        # data/sound/<msg>/, no LIP/TXT/TextGrid. Listed as a review-only folder.
+        self.acm_only = ({t.strip().lower() for t in
+                          _ini.get("acm_only", "msgs", fallback="").replace(",", " ").split() if t.strip()}
+                         if self.layout == "data" else set())
+
+    def msg_files(self) -> list[Path]:
+        """Source-language MSG files, the ones vock.py's msg step reads tags from."""
+        if self.layout == "data":
+            base = self.data_root / "text" / vock_module().text_dir_lang(self.language)
+        else:
+            base = self.msg_dir
+        if not base.is_dir():
+            return []
+        return sorted(Path(r) / f for r, _d, fs in os.walk(base) for f in fs if f.lower().endswith(".msg"))
+
+    def msg_entry(self, stem: str) -> dict | None:
+        """The MSG entry tagged <stem>: {file, id, text, multiline}. Entries split over
+        several lines are found too (vock.py's msg step skips those), joined with a space."""
+        want = stem.lower()
+        for p in self.msg_files():
+            try:
+                raw = p.read_bytes().decode(self.encoding, errors="replace")
+            except OSError:
+                continue
+            if want not in raw.lower():
+                continue
+            for m in MSG_ENTRY_RE.finditer(raw):
+                if m.group(2).strip().lower() == want:
+                    body = m.group(3)
+                    return {"file": str(p.relative_to(self.root)).replace(os.sep, "/"),
+                            "id": m.group(1).strip(),
+                            "text": re.sub(r"\s*[\r\n]+\s*", " ", body).strip(),
+                            "multiline": "\n" in body}
+        return None
+
+    def holodisk_entry(self, fs: "GameFS", stem: str) -> dict | None:
+        """The holodisk whose title entry in pipboy.msg is tagged <stem>: its whole text,
+        from the start id data/holodisk.txt gives the title up to **END-DISK**.
+        One line per MSG entry, as the Pip-Boy shows it; **END-PAR** becomes a blank line."""
+        head = self.msg_entry(stem)
+        if head is None:
+            return None
+        lst = fs.read("data/holodisk.txt")
+        start = None
+        for raw in (lst or b"").decode("cp1252", "replace").splitlines():
+            parts = [t.strip() for t in raw.split("#", 1)[0].split(",")]
+            if len(parts) == 3 and parts[1] == head["id"] and parts[2].isdigit():
+                start = int(parts[2])
+                break
+        if start is None:
+            return {**head, "holodisk": True, "title": head["text"],
+                    "text": "(no data/holodisk.txt line for title {%s})" % head["id"]}
+        raw = (self.root / head["file"]).read_bytes().decode(self.encoding, errors="replace")
+        lines = {}
+        for m in MSG_ENTRY_RE.finditer(raw):
+            i = m.group(1).strip()
+            if i.isdigit() and start <= int(i) < start + 500:
+                lines[int(i)] = re.sub(r"\s+", " ", m.group(3)).strip()
+        paras, cur = [], []
+        for i in sorted(lines):
+            t = lines[i]
+            if t == "**END-DISK**":
+                break
+            if t == "**END-PAR**":
+                paras.append("\n".join(cur)); cur = []
+            elif t:
+                cur.append(t)
+        if cur:
+            paras.append("\n".join(cur))
+        return {"file": head["file"], "id": f"{head['id']}→{start}", "holodisk": True,
+                "title": head["text"], "text": "\n\n".join(paras), "multiline": False}
 
     def speech_dir(self, folder: str) -> Path:
+        if folder in self.acm_only:
+            return self.data_root / "sound" / folder
         return self.data_root / "sound" / "speech" / folder
 
     def path_for(self, folder: str, stem: str, kind: str) -> Path:
@@ -235,6 +310,13 @@ class Project:
                         stem, ext = os.path.splitext(n)
                         if ext.lower() in (".acm", ".lip", ".txt"):
                             add(folder.lower(), stem.lower(), ext[1:].lower())
+            for folder in sorted(self.acm_only):
+                d = self.data_root / "sound" / folder
+                if d.is_dir():
+                    for n in os.listdir(d):
+                        stem, ext = os.path.splitext(n)
+                        if ext.lower() == ".acm":
+                            add(folder, stem.lower(), "acm")
         else:
             for kind, d in self.flat.items():
                 if d.is_dir():
@@ -251,6 +333,9 @@ class Project:
                         folder = re.sub(r"\d+$", "", stem).lower()
                         if folder in out:
                             out[folder].setdefault(stem.lower(), set()).add(kind)
+                        for f in self.acm_only:
+                            if stem.lower() in out.get(f, {}):
+                                out[f][stem.lower()].add(kind)
         return {f: {s: sorted(k) for s, k in sorted(stems.items(), key=lambda kv: _natkey(kv[0]))}
                 for f, stems in sorted(out.items())}
 
@@ -445,6 +530,7 @@ def read_lst(data: bytes | None) -> list[str]:
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                 ".css": "text/css; charset=utf-8"}
 SAVE_KINDS = {"lip", "txt", "textgrid"}
+MSG_ENTRY_RE = re.compile(r"\{([^{}]*)\}\{([^{}]*)\}\{([^{}]*)\}")
 STEM_RE = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
 
 
@@ -482,6 +568,7 @@ class App:
             "phonemeTable": load_phoneme_table(p.mfa_name),
             "sources": [s.name for s in self.fs.sources],
             "lockFile": str(p.lock_file),
+            "acmOnly": sorted(p.acm_only),
         }
 
 
@@ -549,6 +636,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if data is None:
                     return self._err(404, f"not found: {rel}")
                 return self._send(200, data, "application/octet-stream")
+            if url.path == "/api/msg":
+                folder, stem = self._stem_args(q)
+                entry = (app.project.holodisk_entry(app.fs, stem) if folder in app.project.acm_only
+                         else app.project.msg_entry(stem))
+                if entry is None:
+                    return self._err(404, f"no MSG entry tagged {stem}")
+                return self._json(entry)
             if url.path == "/api/stem":
                 folder, stem = self._stem_args(q)
                 kind = (q.get("kind") or [""])[0]
@@ -571,6 +665,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json({"locked": on, "file": str(self.app.project.lock_file)})
             if url.path == "/api/realign":
                 folder, stem = self._stem_args(q)
+                if folder in self.app.project.acm_only:
+                    return self._err(400, f"{folder} is ACM-only (holodisks): no MFA")
                 if not _mfa_busy.acquire(blocking=False):
                     return self._err(409, "MFA is already running")
                 try:
@@ -581,6 +677,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if url.path == "/api/save":
                 folder, stem = self._stem_args(q)
                 kind = (q.get("kind") or [""])[0]
+                if folder in self.app.project.acm_only:
+                    return self._err(400, f"{folder} is ACM-only (holodisks): nothing to save")
                 if kind not in SAVE_KINDS:
                     return self._err(400, f"cannot save kind {kind!r}")
                 body = self._body()
