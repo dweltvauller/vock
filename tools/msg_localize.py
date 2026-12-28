@@ -7,6 +7,9 @@ vock.cfg) and injects them into matching foreign-language MSG files pulled
 from the RPU repo. Output is sparse -- only MSGs that actually receive a tag
 are written.
 
+Lines the mod built by joining RPU lines are joined the same way in each
+language, from RPU's own translations (see msg_joins.py; --no-joins skips it).
+
   layout = data   (vock.cfg)
       Tagged foreign MSGs are written straight into the data/ tree at
       data/text/<lang>/<subdir>/<file>.msg. vock.py's 'dat' step packs them
@@ -38,6 +41,8 @@ import sys
 import zlib
 from pathlib import Path
 
+from msg_joins import ENTRY_RE, add_joins, parse
+
 _SCRIPT_DIR = Path(__file__).resolve().parent   # vock/tools/
 _VOCK_DIR   = _SCRIPT_DIR.parent                # vock/
 
@@ -64,12 +69,11 @@ MOD_NAME     = (_config["mod_name"]
 _PROJECT_ROOT   = (_VOCK_DIR / _config.get("project_root", "./")).resolve()
 # rpu_text is resolved against _VOCK_DIR, not project_root -- see vock.cfg.
 RPU_TEXT_DIR    = (_VOCK_DIR / PATHS["rpu_text"]).resolve()
-ENCODING        = "cp1252"
 
 ALL_LANGS = [
     "english",
     "german", "french", "spanish", "italian",
-    "polish", "russian", "czech", "hungarian",
+    "polish", "russian", "czech", "hungarian", "portuguese",
 ]
 _SOURCE_ALIASES = {"arpabet": "english"}
 _source = _SOURCE_ALIASES.get(SOURCE_LANG, SOURCE_LANG)
@@ -91,72 +95,32 @@ else:
     DAT_FILES       = [f"{MOD_NAME}.dat"]
     DAT_OUT_DIR     = _LOC_DIR
 
-LANG_ENCODING = {
-    "russian": "cp1251", "polish": "cp1250",
-    "czech": "cp1250",   "hungarian": "cp1250",
-}
-
-MSG_LINE_RE = re.compile(r'^\{(\d+)\}\{([^}]*)\}\{(.*)\}\s*$')
+# RPU's translation system stores hints for translators in the audio field.
+CONTEXT_RE = re.compile(r"(fe)?male_\w+")
 
 
-def parse_msg(path, encoding):
-    lines = []
-    with open(path, encoding=encoding, errors="replace") as f:
-        for raw in f:
-            m = MSG_LINE_RE.match(raw.rstrip("\r\n"))
-            if m:
-                lines.append((int(m.group(1)), m.group(2), m.group(3)))
-    return lines
-
-
-def build_tag_map(eng_lines):
-    return {num: tag for num, tag, _ in eng_lines if tag.strip()}
-
-
-def inject_tags(foreign_path, tag_map, encoding, dry_run=False, out_path=None):
-    with open(foreign_path, encoding=encoding, errors="replace", newline="") as f:
-        raw_lines = f.readlines()
-
-    out_lines = []
+def inject_tags(data, tag_map):
+    """Put the tags into a foreign MSG (bytes). Entries may span several lines."""
     injected = skipped = unchanged = 0
-    foreign_line_nums = set()
 
-    for raw in raw_lines:
-        m = MSG_LINE_RE.match(raw.rstrip("\r\n"))
-        if not m:
-            out_lines.append(raw)
-            continue
-        num  = int(m.group(1))
-        tag  = m.group(2)
-        text = m.group(3)
-        foreign_line_nums.add(num)
-        if num in tag_map:
-            new_tag = tag_map[num]
-            if tag.strip():
-                if tag.strip() == new_tag:
-                    unchanged += 1
-                    out_lines.append(raw)
-                else:
-                    print(f"  [CONFLICT] line {num}: existing '{tag}' vs English '{new_tag}' -- kept existing")
-                    skipped += 1
-                    out_lines.append(raw)
-            else:
-                injected += 1
-                out_lines.append(f"{{{num}}}{{{new_tag}}}{{{text}}}\r\n")
-        else:
-            out_lines.append(raw)
+    def repl(m):
+        nonlocal injected, skipped, unchanged
+        num, tag = int(m[1]), m[3].decode("latin-1").strip()
+        new = tag_map.get(num)
+        if not new:
+            return m[0]
+        if tag == new:
+            unchanged += 1
+            return m[0]
+        if tag and tag.lower() != new.lower() and not CONTEXT_RE.fullmatch(tag):
+            print(f"  [CONFLICT] line {num}: existing '{tag}' vs English '{new}' -- kept existing")
+            skipped += 1
+            return m[0]
+        injected += 1
+        start, end = m.start(3) - m.start(), m.end(3) - m.start()
+        return m[0][:start] + new.encode("latin-1") + m[0][end:]
 
-    # Sparse output: only write a foreign MSG once it actually carries a tag —
-    # either injected now, or already present from a previous run (unchanged).
-    # A file with no matching tag line at all is left untouched / not created.
-    if not dry_run and (injected or unchanged):
-        dest = out_path or foreign_path
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with open(dest, "w", encoding=encoding, errors="replace", newline="") as f:
-            f.writelines(out_lines)
-
-    missing = sorted(n for n in tag_map if n not in foreign_line_nums)
-    return injected, skipped, unchanged, missing
+    return ENTRY_RE.sub(repl, data), injected, skipped, unchanged
 
 
 def read_dat(path):
@@ -216,8 +180,8 @@ def main():
     ap.add_argument("--dat-out",   default=str(DAT_OUT_DIR),     help="Output folder for rebuilt DATs (flat layout only)")
     ap.add_argument("--dat-files", nargs="+", default=DAT_FILES, help="DAT filenames to rebuild (flat layout only)")
     ap.add_argument("--langs",    nargs="+", default=DEFAULT_LANGS)
-    ap.add_argument("--encoding", default=ENCODING)
     ap.add_argument("--dry-run",  action="store_true")
+    ap.add_argument("--no-joins", action="store_true", help="don't add lines joined from RPU translations")
     ap.add_argument("--no-dat",   action="store_true", help="flat layout only; the data layout never builds a DAT")
     args = ap.parse_args()
 
@@ -237,45 +201,50 @@ def main():
     tagged_files = []
 
     for lang in args.langs:
-        enc = LANG_ENCODING.get(lang, args.encoding)
         lang_found = False
-        lang_total = 0
+        lang_total = lang_joined = 0
 
         for subdir in ("dialog", "dialog_female"):
             lang_dir = rpu_dir / lang / subdir
             if not lang_dir.exists(): continue
             if not lang_found:
-                print(f"\n[{lang}]  encoding={enc}")
+                print(f"\n[{lang}]")
                 lang_found = True
             print(f"  [{subdir}]")
+            by_stem = {p.stem.lower(): p for p in lang_dir.iterdir() if p.suffix.lower() == ".msg"}
 
             for eng_path in sorted(eng_msgs):
-                stem = eng_path.stem.lower()
-                matches = [p for p in lang_dir.iterdir()
-                           if p.suffix.lower() == ".msg" and p.stem.lower() == stem]
-                if not matches: continue
-                foreign_path = matches[0]
-                eng_lines = parse_msg(eng_path, ENCODING)
-                tag_map   = build_tag_map(eng_lines)
+                foreign_path = by_stem.get(eng_path.stem.lower())
+                if not foreign_path: continue
+                # Same parser as the foreign side, so multi-line entries count too.
+                english = parse(eng_path.read_bytes())
+                tag_map = {n: tag for n, (tag, _) in english.items() if tag}
                 if not tag_map: continue
                 out_path = out_dir / lang / subdir / foreign_path.name
-                injected, skipped, unchanged, _ = inject_tags(
-                    foreign_path, tag_map, enc,
-                    dry_run=args.dry_run, out_path=out_path)
+                content, injected, skipped, unchanged = inject_tags(foreign_path.read_bytes(), tag_map)
+                joined = []
+                base_path = rpu_dir / _source / "dialog" / eng_path.name
+                if not args.no_joins and base_path.exists():
+                    content, joined, _ = add_joins(content, english, parse(base_path.read_bytes()), lang)
+                if not args.dry_run and (injected or unchanged or joined):
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_bytes(content)
                 lang_total += injected
+                lang_joined += len(joined)
                 status = "[DRY RUN] " if args.dry_run else ""
                 print(f"    {status}{foreign_path.name}: +{injected} tags"
+                      + (f", {len(joined)} joined line(s)" if joined else "")
                       + (f", {skipped} conflict(s)" if skipped else "")
                       + (f", {unchanged} already set" if unchanged else ""))
-                # Only files that actually carry a tag are written (see inject_tags).
-                if not args.dry_run and (injected or unchanged):
+                # Only files that actually carry a tag are written or a joined line.
+                if not args.dry_run and (injected or unchanged or joined):
                     internal = f"text\\{lang}\\{subdir}\\{foreign_path.stem.upper()}.MSG"
                     tagged_files.append((internal, out_path))
 
         if not lang_found:
             print(f"\n[{lang}] skipped -- no dialog folder found")
         elif lang_found:
-            print(f"  -> {lang_total} tag(s) injected total")
+            print(f"  -> {lang_total} tag(s) injected, {lang_joined} line(s) joined")
 
     if args.dry_run:
         print("\nDry run complete -- no files written.")

@@ -33,6 +33,16 @@ This tool is under development.
 
 Reads audio tags from the source-language MSG files (set by `language` in `vock.cfg`), injects them into matching foreign-language MSG files from an RPU repo, then rebuilds `vock.dat` with the tagged foreign MSGs added.
 
+It also adds the lines the mod built by joining RPU lines. If a new English line is RPU lines 218 + 219, the same two lines are joined in each language, using RPU's translation. A line is left out if it isn't an exact join, or if a piece has no translation. The game then shows it in English. The code is in `msg_joins.py`.
+
+Output is always rebuilt from the RPU text, so run it again after an RPU update. Use a checkout of the RPU version the mod targets:
+
+```
+mkdir -p /tmp/rpu-text
+git -C ../rpu archive v2.4.35 data/text | tar x -C /tmp/rpu-text
+python3 tools/msg_localize.py --rpu-text /tmp/rpu-text/data/text
+```
+
 **Dependencies:** None (stdlib only)
 
 **Configuration:** Defaults for source language and all paths are read from `vock.cfg` (`[general] language` and `[paths]`). `PATHS["rpu_text"]` (default `../rpu/data/text`) is resolved against `vock.cfg`'s own folder rather than `project_root`, since the RPU repo is a sibling of `vock/` itself, not part of whichever project `project_root` points at.
@@ -65,9 +75,9 @@ python3 tools/msg_localize.py [options]
 | `--dat-src PATH` | `vock/dat` (from `PATHS["dat"]`) | Source DAT folder |
 | `--dat-out PATH` | `vock/loc` (from `PATHS["loc"]`) | Output folder for rebuilt DATs |
 | `--dat-files FILE ...` | `vock.dat` (from `PATHS["dat"]`) | DAT filenames to rebuild |
-| `--encoding ENC` | `cp1252` | Fallback encoding for MSG files |
-| `--langs LANG ...` | all non-source languages | Languages to process (9 supported: english, german, french, spanish, italian, polish, russian, czech, hungarian) |
+| `--langs LANG ...` | all non-source languages | Languages to process (10 supported: english, german, french, spanish, italian, polish, russian, czech, hungarian, portuguese) |
 | `--dry-run` | — | Preview changes without writing |
+| `--no-joins` | — | Only add tags, no joined lines |
 | `--no-dat` | — | Tag MSGs but skip DAT rebuild |
 
 ---
