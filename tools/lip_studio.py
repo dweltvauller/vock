@@ -525,6 +525,21 @@ def read_lst(data: bytes | None) -> list[str]:
     return out
 
 
+# Head animations other than the talking files (art.cc _head1/_head2).
+HEAD_ANIMS = ("nf1", "nf2", "nf3", "gf1", "gf2", "gf3", "bf1", "bf2", "bf3",
+              "ng", "gn", "nb", "bn")
+
+
+def read_fidget_counts(data: bytes) -> list[dict]:
+    """heads.lst fidget counts per line, {"g", "n", "b"} (0 when missing), as in artInit."""
+    out = []
+    for line in (data or b"").decode("cp1252", "replace").splitlines():
+        nums = [re.match(r"\s*(\d*)", p).group(1) for p in line.split(";")[0].split(",")[1:4]]
+        nums = [int(n or 0) for n in nums] + [0] * (3 - len(nums))
+        out.append(dict(zip("gnb", nums)))
+    return out
+
+
 # ─── HTTP ────────────────────────────────────────────────────────────────────
 
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -543,7 +558,8 @@ class App:
 
     def heads(self) -> dict:
         if self._heads is None:
-            heads = read_lst(self.fs.read("art/heads/heads.lst"))
+            lst = self.fs.read("art/heads/heads.lst")
+            heads, counts = read_lst(lst), read_fidget_counts(lst)
             bgs = read_lst(self.fs.read("art/backgrnd/backgrnd.lst"))
             guess = guess_backgrounds(self.script_roots, heads, bgs)
             listing = set(self.fs.list("art/heads"))
@@ -552,7 +568,11 @@ class App:
                 if not h or h == "reser":
                     continue
                 moods = [m for m in ("np", "gp", "bp") if f"{h}{m}.frm" in listing]
-                items.append({"id": i, "name": h, "moods": moods, "background": guess.get(h)})
+                # Fidgets and mood swings for the button matrix. heads.lst holds the engine's
+                # fidget counts: name,good,neutral,bad.
+                anims = [a for a in HEAD_ANIMS if f"{h}{a}.frm" in listing]
+                items.append({"id": i, "name": h, "moods": moods, "background": guess.get(h),
+                              "anims": anims, "fidgets": counts[i]})
             self._heads = {"heads": items,
                            "backgrounds": [b for b in bgs if b and not b.startswith("reserv")]}
         return self._heads

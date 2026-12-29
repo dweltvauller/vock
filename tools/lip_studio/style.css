@@ -70,6 +70,14 @@ table.files th { text-align: left; color: var(--muted); font-weight: 500; paddin
 table.files td { padding: 3px 0; font-size: 12px; }
 table.files td:last-child { text-align: right; white-space: nowrap; }
 table.files td button { padding: 1px 7px; margin-left: 3px; }
+.moves { width: 100%; border-collapse: separate; border-spacing: 3px; margin: 6px 0 2px; font-size: 12px; }
+.moves th { color: var(--muted); font-weight: normal; text-align: left; white-space: nowrap; }
+.moves thead th { text-align: center; }
+.moves thead th.cur { color: var(--accent); font-weight: bold; }
+.moves td { width: 27%; }
+.moves button { width: 100%; padding: 3px 0; }
+.moves button:disabled { opacity: .3; cursor: not-allowed; }
+.moves button.on { background: #3a3418; border-color: var(--sel); opacity: 1; }
 .warnings { margin: 6px 0 0; padding-left: 18px; color: var(--amber); font-size: 12px; }
 .warnings:empty { display: none; }
 .align { margin: 4px 0 0; padding-left: 18px; font-size: 12px; max-height: 140px; overflow: auto; }

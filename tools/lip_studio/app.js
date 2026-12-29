@@ -27,6 +27,8 @@ const S = {
   play: { on: false, src: null, ctxStart: 0, offset: 0, pos: 0 },
   lastFrame: -1,
   headInfo: "",
+  talkFrm: null,        // talking FRM (np/gp/bp) on screen when no fidget or mood swing plays
+  anim: null,           // running fidgets / mood swings: { queue, now, mood, stopped, wake }
   locks: new Set(),     // stems listed in mfa_lock.cfg
   realigned: false,     // current TextGrid came from "Re-align with MFA"
   mfaBusy: false,
@@ -106,6 +108,7 @@ function frameHistory(pos) {
 }
 
 function updateHead(t, seeking) {
+  if (S.anim) return;   // a fidget or mood swing owns the head window
   const pos = t * LIP_BYTES_PER_SEC;
   const code = codeAtPos(pos);
   const frame = frameForCode(code);
@@ -155,6 +158,7 @@ function playPos() {
 
 function play() {
   if (!S.audio) { status("No audio loaded", true); return; }
+  stopAnim();
   const ctx = audioCtx();
   ctx.resume();
   const p = S.play;
@@ -199,6 +203,7 @@ function stop() {
 }
 
 function seek(t) {
+  stopAnim();
   const wasOn = S.play.on;
   if (wasOn) { const src = S.play.src; S.play.src = null; S.play.on = false; try { src.stop(); } catch { /* */ } }
   S.play.pos = Math.max(0, Math.min(t, duration()));
@@ -1229,13 +1234,16 @@ async function loadFrm(path) {
 }
 
 async function applyHead() {
+  stopAnim(false);
   const name = $("headSel").value, mood = $("moodSel").value;
   S.headInfo = "";
-  if (!name) { screen.setHead(null); refreshAll(); return; }
+  renderMoves();
+  if (!name) { S.talkFrm = null; screen.setHead(null); refreshAll(); return; }
   try {
     const frm = await loadFrm(`art/heads/${name}${mood}.frm`);
     setHeadFrm(frm);
   } catch (e) {
+    S.talkFrm = null;
     screen.setHead(null);
     S.headInfo = `${name}${mood}.frm: ${e.message}`;
   }
@@ -1244,6 +1252,8 @@ async function applyHead() {
 }
 
 function setHeadFrm(frm) {
+  stopAnim(false);
+  S.talkFrm = frm;
   screen.setHead(frm);
   const notes = [];
   if (frm.frameCount < 9) notes.push(`${frm.name} has ${frm.frameCount} frames; the engine needs 9 (missing ones freeze the mouth)`);
@@ -1253,6 +1263,132 @@ function setHeadFrm(frm) {
   $("headInfo").textContent = `${frm.name}: ${frm.frameCount} frames, ${frm.frames[0]?.w}×${frm.frames[0]?.h}, shift ${frm.shiftX[0]},${frm.shiftY[0]}`;
   buildFrameStrip(frm);
   S.lastFrame = -1;
+}
+
+// ─── Fidgets and mood swings ─────────────────────────────────────────────────
+// A button matrix with the engine's rules (game_dialog.cc): fidgets come from the current mood only
+// (_gdSetupFidget), and moods change one step at a time, so good ↔ bad goes through neutral
+// (_talk_to_critter_reacts). Every frame stays 1000 / fps ms (whole ms, fps 0 means 10). A fidget
+// ends on its own frame 0. After a mood swing the new mood stays selected.
+// Clicks queue up: buttons follow the mood the queue ends in, so a sequence can be clicked ahead.
+
+const MOOD_NAMES = { g: "good", n: "neutral", b: "bad" };
+const ANIM_HOLD = 500;   // ms a fidget's frame 0 stays before the talking frame returns, so a jump there is visible
+
+// Why a move can't be played now ("" = it can). A move is a file suffix: "nf1", "ng".
+function moveBlocked(head, mood, move) {
+  const file = `${head.name}${move}.frm`;
+  if (move[0] !== mood) return `Not from ${MOOD_NAMES[mood]}`;
+  if (!head.anims.includes(move)) return `${file} does not exist`;
+  if (move[1] !== "f") return head.moods.includes(`${move[1]}p`) ? "" : `${head.name}${move[1]}p.frm does not exist`;
+  return +move[2] > (head.fidgets[mood] || 0) ? `The game never plays ${file}: heads.lst gives ${head.fidgets[mood] || 0} ${MOOD_NAMES[mood]} fidget(s)` : "";
+}
+
+function renderMoves() {
+  const head = S.heads.find((h) => h.name === $("headSel").value);
+  const box = $("moves");
+  box.replaceChildren();
+  $("animStop").disabled = !S.anim;
+  if (!head?.anims?.length) return;
+  const mood = S.anim ? S.anim.mood : $("moodSel").value[0];
+  const moods = Object.keys(MOOD_NAMES);
+  const row = (parent, title) => {
+    const tr = parent.insertRow();
+    tr.append(Object.assign(document.createElement("th"), { textContent: title }));
+    return tr;
+  };
+  const top = row(box.createTHead(), "");
+  for (const m of moods) top.append(Object.assign(document.createElement("th"), { textContent: MOOD_NAMES[m], className: m === mood ? "cur" : "" }));
+  const body = box.createTBody();
+  const button = (tr, text, move, why) => {
+    const b = document.createElement("button");
+    b.textContent = text;
+    b.disabled = !!why;
+    b.title = why || `Play ${head.name}${move}.frm`;
+    b.dataset.move = move;
+    b.classList.toggle("on", S.anim?.now === move);
+    b.onclick = () => queueMove(move);
+    tr.insertCell().append(b);
+  };
+  const swings = row(body, "Mood swing");
+  for (const to of moods) {
+    const from = to !== "n" ? "n" : mood === "n" ? "g" : mood;   // the only mood that leads there
+    const why = to === mood ? `Already ${MOOD_NAMES[to]}`
+      : from !== mood ? `The game goes from ${MOOD_NAMES[mood]} to ${MOOD_NAMES[to]} through neutral`
+        : moveBlocked(head, mood, from + to);
+    button(swings, `to ${MOOD_NAMES[to]}`, from + to, why);
+  }
+  for (const n of [1, 2, 3]) {
+    if (!moods.some((m) => head.anims.includes(`${m}f${n}`))) continue;
+    const tr = row(body, `Fidget ${n}`);
+    for (const m of moods) button(tr, `${m}f${n}`, `${m}f${n}`, moveBlocked(head, mood, `${m}f${n}`));
+  }
+}
+
+function queueMove(move) {
+  const after = move[1] === "f" ? move[0] : move[1];
+  if (S.anim) {
+    S.anim.queue.push(move);
+    S.anim.mood = after;
+    renderMoves();
+    return;
+  }
+  pause();
+  S.anim = { queue: [move], now: "", mood: after, stopped: false, wake: null };
+  runMoves(S.anim);
+}
+
+// restore: put the talking head back (of the new mood when a swing finished before the stop).
+function stopAnim(restore = true) {
+  const run = S.anim;
+  if (!run) return;
+  S.anim = null;
+  run.stopped = true;
+  run.wake?.();
+  $("animInfo").textContent = "";
+  if (!restore) return;
+  if (run.swung) { applyHead(); return; }
+  screen.setHead(S.talkFrm);
+  S.lastFrame = -1;
+  updateHead(S.play.pos, true);
+  renderMoves();
+}
+
+async function runMoves(run) {
+  const name = $("headSel").value;
+  // Shows one frame for ms at the chosen speed. Deadlines add up, so timer lag does not slow the animation.
+  let due = performance.now();
+  const show = async (frm, frame, ms) => {
+    if (run.stopped) return;
+    if (screen.head !== frm) screen.setHead(frm);
+    screen.showFrame(frame);
+    screen.render();
+    $("animInfo").textContent = `${frm.name} frame ${frame} of 0-${frm.frameCount - 1}` + (run.queue.length ? ` · next: ${run.queue.join(", ")}` : "");
+    due = Math.max(due, performance.now() - 50) + ms / +$("rateSel").value;
+    await new Promise((done) => { run.wake = done; setTimeout(done, Math.max(0, due - performance.now())); });
+  };
+  try {
+    while (!run.stopped && run.queue.length) {
+      const move = run.now = run.queue.shift();
+      renderMoves();
+      // Read from disk each time: these files are usually being edited while you look at them.
+      const frm = new Frm(await gameFile(`art/heads/${name}${move}.frm`), `${name}${move}.frm`);
+      const delay = Math.trunc(1000 / (frm.fps || 10));
+      due = Math.max(due, performance.now());   // loading must not shorten the first frame
+      for (let f = 0; f < frm.frameCount && !run.stopped; f++) await show(frm, f, delay);
+      if (run.stopped) return;
+      if (move[1] !== "f") {
+        $("moodSel").value = `${move[1]}p`;
+        run.swung = true;
+      } else {
+        await show(frm, 0, run.queue.length ? delay : ANIM_HOLD);
+        if (!run.queue.length && $("loopChk").checked) run.queue.push(move);
+      }
+    }
+  } catch (e) {
+    if (!run.stopped) status(e.message, true);
+  }
+  if (S.anim === run) stopAnim();
 }
 
 async function applyBackground() {
@@ -1434,6 +1570,7 @@ async function openFiles(files) {
         } else {
           setHeadFrm(frm);
           $("headSel").value = "";
+          renderMoves();
         }
       } else if (/\.(acm|wav|mp3|ogg|flac|m4a|opus)$/.test(lower)) {
         await setAudioFromBuf(buf, name);
@@ -1537,6 +1674,7 @@ function wire() {
     if (!on && !confirm(`Unlock ${S.stem}? The next vock.py mfa run will re-align it and overwrite the TextGrid.`)) return;
     setLock(on, on ? "locked in lip_studio" : "");
   };
+  $("animStop").onclick = () => stopAnim();
   $("optionText").addEventListener("input", (e) => { screen.optionText = e.target.value; screen.render(); });
   $("saveTxt").onclick = () => save("txt");
   $("dlTxt").onclick = () => download(`${S.stem || "line"}.txt`, encodeCp1252(S.txt), "text/plain");
@@ -1599,6 +1737,7 @@ function wire() {
     switch (e.key) {
       case " ": e.preventDefault(); S.play.on ? pause() : play(); break;
       case "Home": stop(); break;
+      case "Escape": stopAnim(); break;
       case "Delete": case "Backspace": deleteSelection(); break;
       case "i": case "I": insertEvent(); break;
       case "s": case "S": splitInterval(); break;
