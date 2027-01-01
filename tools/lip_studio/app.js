@@ -1510,7 +1510,8 @@ async function onHeadChange(mood) {
 function setText(t, dirty = true) {
   S.txt = t;
   $("txtArea").value = t;
-  screen.replyText = t;
+  // The reply window shows the MSG entry, as in game; the TXT stands in when there is none.
+  screen.replyText = S.msg && !S.msg.holodisk ? S.msg.text : t;
   screen.replyOffset = 0;
   if (dirty) S.dirty.txt = true;
   renderDirty();
